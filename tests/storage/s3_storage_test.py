@@ -24,6 +24,8 @@ from unittest.mock import patch, MagicMock, mock_open
 import botocore.utils
 
 from medusa.storage.s3_base_storage import S3BaseStorage
+from medusa.storage.s3_rgw import S3RGWStorage
+from medusa.storage.s3_storage import S3Storage
 from tests.storage.abstract_storage_test import AttributeDict
 
 BOTOCORE_HTTPSESSION_PATH = 'botocore.httpsession.URLLib3Session'
@@ -479,14 +481,12 @@ class S3StorageTest(unittest.TestCase):
                     boto_config = mock_client.call_args.kwargs['config']
                     self.assertEqual(3 * 5 + 10, boto_config.max_pool_connections)
 
-    def test_connect_disables_flexible_checksums(self):
-        # botocore >= 1.36 defaults to always sending/validating flexible checksums (CRC32/CRC64) via
-        # chunked transfer encoding, which some S3-compatible stores reject with XAmzContentSHA256Mismatch.
+    def _connect_and_get_boto_config(self, storage_class, storage_provider, host=None):
         with patch(BOTOCORE_HTTPSESSION_PATH, return_value=_make_instance_metadata_mock()):
             with tempfile.NamedTemporaryFile() as empty_file:
                 config = AttributeDict({
-                    'storage_provider': 's3_us_west_oregon',
-                    'region': 'default',
+                    'storage_provider': storage_provider,
+                    'region': 'us-west-2',
                     'key_file': empty_file.name,
                     'api_profile': None,
                     'kms_id': None,
@@ -495,7 +495,7 @@ class S3StorageTest(unittest.TestCase):
                     'bucket_name': 'whatever-bucket',
                     'secure': 'True',
                     'ssl_verify': 'False',
-                    'host': None,
+                    'host': host,
                     'port': None,
                     'concurrent_transfers': '3',
                     'multipart_chunksize': '5MB',
@@ -503,12 +503,31 @@ class S3StorageTest(unittest.TestCase):
                     'multi_part_upload_threshold': str(20 * 1024 * 1024),
                     's3_addressing_style': 'auto'
                 })
-                s3_storage = S3BaseStorage(config)
+                s3_storage = storage_class(config)
                 with patch('medusa.storage.s3_base_storage.boto3.client') as mock_client:
                     s3_storage.connect()
-                    boto_config = mock_client.call_args.kwargs['config']
-                    self.assertEqual('when_required', boto_config.request_checksum_calculation)
-                    self.assertEqual('when_required', boto_config.response_checksum_validation)
+                    return mock_client.call_args.kwargs['config']
+
+    def test_connect_disables_flexible_checksums_for_s3_compatible(self):
+        # botocore >= 1.36 defaults to always sending/validating flexible checksums (CRC32/CRC64) via
+        # chunked transfer encoding, which some S3-compatible stores reject with XAmzContentSHA256Mismatch.
+        for storage_class, provider, host in (
+            (S3BaseStorage, 's3_compatible', 's3.example.com'),
+            (S3BaseStorage, 'ibm_storage', 's3.example.com'),
+            (S3RGWStorage, 's3_rgw', None),
+        ):
+            with self.subTest(provider=provider):
+                boto_config = self._connect_and_get_boto_config(storage_class, provider, host)
+                self.assertEqual('when_required', boto_config.request_checksum_calculation)
+                self.assertEqual('when_required', boto_config.response_checksum_validation)
+
+    def test_connect_sends_checksums_to_aws(self):
+        # AWS rejects uploads without a checksum on buckets with a default Object Lock retention.
+        for provider in ('s3', 's3_us_west_oregon'):
+            with self.subTest(provider=provider):
+                boto_config = self._connect_and_get_boto_config(S3Storage, provider)
+                self.assertEqual('when_supported', boto_config.request_checksum_calculation)
+                self.assertEqual('when_required', boto_config.response_checksum_validation)
 
     def test_compare_with_manifest_matches_single_part(self):
         digest = hashlib.md5(b"some file content", usedforsecurity=False).digest()

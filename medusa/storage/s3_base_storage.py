@@ -101,6 +101,12 @@ logging.getLogger('s3transfer').setLevel(logging.WARNING)
 
 class S3BaseStorage(AbstractStorage):
 
+    # botocore >= 1.36 defaults to always sending flexible checksums (CRC32/CRC64) using
+    # chunked transfer encoding, which most S3-compatible stores (Cleversafe, Ceph, MinIO...)
+    # don't support and reject with XAmzContentSHA256Mismatch. Only compute them when the
+    # S3 API actually requires it. S3Storage overrides this for AWS.
+    request_checksum_calculation = 'when_required'
+
     def __init__(self, config):
 
         self.kms_id = None
@@ -148,11 +154,7 @@ class S3BaseStorage(AbstractStorage):
             max_pool_connections=max_pool_size,
             read_timeout=self.read_timeout,
             s3={'addressing_style': self.config.s3_addressing_style},
-            # botocore >= 1.36 defaults to always sending flexible checksums (CRC32/CRC64) using
-            # chunked transfer encoding, which most S3-compatible stores (Cleversafe, Ceph, MinIO...)
-            # don't support and reject with XAmzContentSHA256Mismatch. Only compute/validate them
-            # when the S3 API actually requires it.
-            request_checksum_calculation='when_required',
+            request_checksum_calculation=self.request_checksum_calculation,
             response_checksum_validation='when_required',
         )
         if self.credentials.access_key_id is not None:

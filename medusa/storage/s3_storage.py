@@ -18,5 +18,9 @@ from medusa.storage.s3_base_storage import S3BaseStorage
 
 class S3Storage(S3BaseStorage):
 
+    # AWS rejects uploads without a checksum on buckets with a default Object Lock retention.
+    # botocore does not treat the checksum as required there, so always send it.
+    request_checksum_calculation = 'when_supported'
+
     def __init__(self, config):
         super().__init__(config)
